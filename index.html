@@ -1,0 +1,122 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>Fractal Music Visualizer</title>
+<meta name="viewport" content="width=device-width,initial-scale=1.0">
+<style>
+  @import url('https://fonts.googleapis.com/css2?family=Orbitron:wght@500;900&display=swap');
+  body{margin:0;background:#000;overflow:hidden;font-family:'Orbitron',sans-serif;color:#fff}
+  #canvas{position:fixed;inset:0;z-index:1}
+  #player{position:absolute;width:1px;height:1px;opacity:0;pointer-events:none}
+  .ui{position:fixed;bottom:20px;left:50%;transform:translateX(-50%);background:rgba(15,15,35,0.9);backdrop-filter:blur(20px);border:1px solid rgba(255,105,180,0.5);border-radius:20px;padding:24px 34px;z-index:100;box-shadow:0 20px 40px rgba(0,0,0,0.8);min-width:560px;max-width:90vw}
+  h1{margin:0 0 16px;font-size:28px;text-align:center;background:linear-gradient(90deg,#ff0066,#00ffff);-webkit-background-clip:text;color:transparent}
+  input[type=text]{width:100%;padding:14px;border-radius:12px;border:none;background:rgba(255,255,255,0.15);color:white;font-size:16px;margin-bottom:12px}
+  button{padding:13px 22px;border:none;border-radius:12px;background:#ff0066;color:white;cursor:pointer;font-weight:bold;transition:.3s;font-size:15px}
+  button:hover{background:#ff3388;transform:translateY(-2px)}
+  .slider{-webkit-appearance:none;height:9px;border-radius:5px;background:rgba(255,255,255,0.25);outline:none}
+  .slider::-webkit-slider-thumb{-webkit-appearance:none;width:24px;height:24px;border-radius:50%;background:#ff0066;box-shadow:0 0 18px #ff0066}
+  .controls{display:grid;grid-template-columns:repeat(4,1fr);gap:14px;margin-top:16px}
+  #status,#title{text-align:center;margin:12px 0}
+  #title{font-weight:bold;font-size:17px}
+  .loading{animation:p 1.5s infinite}@keyframes p{0%,100%{opacity:.6}50%{opacity:1}}
+</style>
+</head>
+<body>
+<canvas id="canvas"></canvas>
+<div id="player"></div>
+
+<div class="ui">
+  <h1>Fractal Music Visualizer</h1>
+  <input type="text" id="url" placeholder="Paste YouTube link">
+  <div style="display:flex;gap:14px;margin:14px 0">
+    <button id="load">Load</button>
+    <button id="playpause">Play</button>
+    <button id="fullscreen">Full Screen</button>
+  </div>
+  <div id="title">No track loaded</div>
+  <div id="status">Ready</div>
+  <div class="controls">
+    <div><small>Volume</small><input type="range" id="volume" min=0 max=100 value=80 class="slider"></div>
+    <div><small>Bass</small><input type="range" id="bassBoost" min=0 max=300 value=100 class="slider"></div>
+    <div><small>Mid</small><input type="range" id="midBoost" min=0 max=300 value=100 class="slider"></div>
+    <div><small>Treble</small><input type="range" id="trebleBoost" min=0 max=300 value=100 class="slider"></div>
+  </div>
+</div>
+
+<script src="https://www.youtube.com/iframe_api"></script>
+<script>
+let player,audioCtx,analyser,gainNode,dataArray,gl,program;
+let bass=0,mid=0,treble=0,bassBoost=1,midBoost=1,trebleBoost=1;
+
+const vs=`#version 300 es\nprecision highp float;in vec2 aPosition;void main(){gl_Position=vec4(aPosition,0.,1.);}`;
+const fs=`#version 300 es\nprecision highp float;uniform float uTime;uniform vec3 uBass,uMid,uTreble;uniform vec2 uResolution;out vec4 o;
+vec3 pal(float t){vec3 a=vec3(.5),b=vec3(.5),c=vec3(1.),d=vec3(.263,.416,.557);return a+b*cos(6.28318*(c*t+d));}
+float mb(vec3 p,float pw){vec3 z=p;float dr=1.,r;for(int i=0;i<14;i++){r=length(z);if(r>2.)break;
+float th=acos(z.z/r)*pw,ph=atan(z.y,z.x)*pw;dr=pow(r,pw-1.)*pw*dr+1.;
+z=pow(r,pw)*vec3(sin(th)*cos(ph),sin(ph)*sin(th),cos(th))+p;}return.5*log(r)*r/dr;}
+float scene(vec3 p){return mb(p,6.+6.*uBass.x)*.4;}
+vec3 nrm(vec3 p){vec2 e=vec2(.001,-.001);return normalize(e.xxx*scene(p+e.xxx)+e.yyx*scene(p+e.yyx)+e.yxy*scene(p+e.yxy)+e.xxy*scene(p+e.xxy));}
+void main(){vec2 uv=(gl_FragCoord.xy-.5*uResolution)/uResolution.y;
+float zoom=1.+5.*uMid.x,rot=uTime*.15+uTreble.x*8.;
+vec3 ro=vec3(sin(rot)*2.5,cos(rot*.7)*1.8,cos(rot)*2.5)/zoom,f=normalize(-ro),r=normalize(cross(vec3(0,1,0),f)),up=cross(f,r);
+vec3 rd=normalize(f+uv.x*r+uv.y*up);float t=0.;
+for(int i=0;i<120;i++){vec3 p=ro+rd*t;float d=scene(p);if(d<.001||t>30.)break;t+=d*.7;}
+vec3 c=vec3(.02);if(t<30.){vec3 n=nrm(ro+rd*t);
+c=pal(length(ro+rd*t)*.15+uTime*.08+uBass.x*4.);
+c+=vec3(1.8,.6,2.5)*pow(uTreble.x,3.)*pow(max(dot(n,vec3(.5)),0.),3.);}
+c+=vec3(1.4,.3,.7)*uBass.x*.8;o=vec4(c,1.);}`;
+
+function initGL(){const c=document.getElementById('canvas');c.width=innerWidth;c.height=innerHeight;
+gl=c.getContext('webgl2');const v=gl.createShader(gl.VERTEX_SHADER);gl.shaderSource(v,vs);gl.compileShader(v);
+const f=gl.createShader(gl.FRAGMENT_SHADER);gl.shaderSource(f,fs);gl.compileShader(f);
+program=gl.createProgram();gl.attachShader(program,v);gl.attachShader(program,f);gl.linkProgram(program);gl.useProgram(program);
+const q=new Float32Array([-1,-1,1,-1,-1,1,1,1]);const b=gl.createBuffer();gl.bindBuffer(gl.ARRAY_BUFFER,b);gl.bufferData(gl.ARRAY_BUFFER,q,gl.STATIC_DRAW);
+const p=gl.getAttribLocation(program,'aPosition');gl.enableVertexAttribArray(p);gl.vertexAttribPointer(p,2,gl.FLOAT,false,0,0);
+window.onresize=()=>{c.width=innerWidth;c.height=innerHeight;}}
+
+function connectAudio(){if(!player?.getIframe())return;if(audioCtx)audioCtx.close();
+audioCtx=new (window.AudioContext||window.webkitAudioContext)();
+const src=audioCtx.createMediaElementSource(player.getIframe());
+gainNode=audioCtx.createGain();src.connect(gainNode);gainNode.connect(audioCtx.destination);
+analyser=audioCtx.createAnalyser();analyser.fftSize=512;gainNode.connect(analyser);
+dataArray=new Uint8Array(analyser.frequencyBinCount);
+document.getElementById('volume').oninput=e=>gainNode.gain.value=e.target.value/100;
+gainNode.gain.value=0.8;}
+
+function analyze(){if(!analyser)return;analyser.getByteFrequencyData(dataArray);
+let b=0,m=0,t=0;for(let i=0;i<dataArray.length;i++){let v=dataArray[i]/255;
+if(i<8)b+=v;else if(i<40)m+=v;else t+=v;}
+bass=(b/8)*bassBoost;mid=(m/32)*midBoost;treble=(t/(dataArray.length-40))*trebleBoost;}
+
+function render(){analyze();
+gl.uniform1f(gl.getUniformLocation(program,'uTime'),performance.now()*0.001);
+gl.uniform3f(gl.getUniformLocation(program,'uBass'),bass,bass*bass,bass*bass*bass);
+gl.uniform3f(gl.getUniformLocation(program,'uMid'),mid,mid*mid,mid*mid*mid);
+gl.uniform3f(gl.getUniformLocation(program,'uTreble'),treble,treble*treble,treble*treble*treble);
+gl.uniform2f(gl.getUniformLocation(program,'uResolution'),gl.canvas.width,gl.canvas.height);
+gl.drawArrays(gl.TRIANGLE_STRIP,0,4);requestAnimationFrame(render);}
+
+function onYouTubeIframeAPIReady(){
+  document.getElementById('load').onclick=()=>{const u=document.getElementById('url').value.trim();
+  const m=u.match(/(?:youtu\.be\/|v=|watch\?v=)([^#\&\?]{11})/);if(!m){alert('Invalid URL');return;}
+  document.getElementById('status').innerHTML='<span class="loading">Loading...</span>';
+  document.getElementById('title').textContent='Loading...';if(player)player.destroy();
+  player=new YT.Player('player',{height:'1',width:'1',videoId:m[1],playerVars:{autoplay:1,controls:0,fs:0,rel:0,enablejsapi:1,origin:location.origin},
+  events:{onReady:()=>{connectAudio();document.getElementById('status').textContent='Now Playing';
+  document.getElementById('playpause').textContent='Pause';
+  document.getElementById('title').textContent=player.getVideoData().title||'Unknown';},
+  onStateChange:e=>{document.getElementById('playpause').textContent=(e.data===1?'Pause':'Play');},
+  onError:e=>{document.getElementById('status').innerHTML='Error '+e.data;}}});};}
+
+document.getElementById('playpause').onclick=()=>{if(player&&player.playVideo)if(player.getPlayerState()===1)player.pauseVideo();else player.playVideo();};
+document.getElementById('fullscreen').onclick=()=>document.documentElement.requestFullscreen?.();
+document.getElementById('bassBoost').oninput=e=>bassBoost=e.target.value/100;
+document.getElementById('midBoost').oninput=e=>midBoost=e.target.value/100;
+document.getElementById('trebleBoost').oninput=e=>trebleBoost=e.target.value/100;
+document.body.onclick=document.body.ontouchstart=()=>audioCtx?.resume?.();
+
+initGL();render();
+</script>
+</body>
+</html>
